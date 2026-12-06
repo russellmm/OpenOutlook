@@ -232,6 +232,7 @@ int  ops_note_max_message_nid(ops *o, const nidpair *pairs, size_t npairs, const
 int  ops_bump_hwm(ops *o, const uint32_t *nids, size_t n);
 int  opw_amap_state(opw *w, uint64_t *unalloc, uint64_t *computed_free, uint64_t *header_free);
 int  opw_amap_repair(opw *w);
+int  opw_fmap_state(opw *w, uint64_t *stale, int mark);   /* FMap bytes that disagree with their AMap; mark = queue them for rewrite */
 int  ops_pc_add(ops *o, uint32_t nid, unsigned pid, int delta, int *found);
 int  ops_hier_add(ops *o, uint32_t folder, int d_cnt, int d_unread);
 

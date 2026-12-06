@@ -90,7 +90,7 @@ static int clean_file_guard(const char *src) {
     memset(&fr, 0, sizeof fr);
     int rc = opst_fix(q, 0, &fr);
     int counted = fr.rows_without_ids + fr.dangling_idmap + fr.messages_not_indexed + fr.row_version_issues + fr.nid_mark_issues + fr.rowcell_issues +
-                  fr.amap_issues + fr.folder_issues + fr.refs_issues + fr.rowsync_issues + fr.table_issues;
+                  fr.amap_issues + fr.folder_issues + fr.refs_issues + fr.rowsync_issues + fr.table_issues + fr.id_conflicts;
     if (f0 != 0) { printf("clean-file guard: %s: the checker reports %d finding(s) on a clean file\n", src, f0); failed++; }
     if (rc != 0 || counted != 0) { printf("clean-file guard: %s: the fixer wants to change %d thing(s) on a clean file\n", src, counted); failed++; }
     memset(&fr, 0, sizeof fr);

@@ -12,7 +12,8 @@
  *              are added (found by repairing files whose messages were imported by this library with SCANPST)
  *   R7 amap    blocks in the block tree that the allocation maps do not mark as allocated are marked, and the header's cbAMapFree is set to
  *              the free space the maps show (SCANPST: "Block is not allocated in AMAP!", "Computed cbAMapFree of X, but header has Y"); without
- *              it SCANPST treats the nodes owning those blocks as invalid and reports follow-on errors
+ *              it SCANPST treats the nodes owning those blocks as invalid and reports follow-on errors. FMap bytes (rgbFM / FMap pages) that
+ *              disagree with their section's longest free run are rewritten (SCANPST: "AMap page <@ib> has csFree of X, but should have Y")
  *   R8 folders folders missing their hierarchy / contents / FAI tables or their row in the parent's hierarchy table get them, and hierarchy rows
  *              are made to mirror their folder's properties (has-subfolders = the truth about the children)           [op_folders.c]
  *   R9 refs    orphan blocks (nothing references them: SCANPST "Couldn't find BBT entry in the RBT") are removed and their space freed; blocks whose
@@ -552,6 +553,17 @@ int fix_display_bcc(ops *o, int apply, int *count) {
     return rc;
 }
 
+/* a new random ID that no object in the ID map owns yet */
+static int fresh_id(idmap *im, uint8_t g[16]) {
+    for (int tries = 0; tries < 64; tries++) {
+        int rc = op_random(g, 16);
+        if (rc) return rc;
+        uint32_t got = 0;
+        if (!idmap_lookup(im, g, &got)) return 0;
+    }
+    return OPST_E_FORMAT;
+}
+
 int fix_run(ops *o, int apply, opst_fix_report *rep) {
     opw *w = o->w;
     memset(rep, 0, sizeof *rep);
@@ -575,6 +587,9 @@ int fix_run(ops *o, int apply, opst_fix_report *rep) {
             rep->amap_issues = (int32_t)un + (comp != hdr ? 1 : 0);
             if (apply) rc = opw_amap_repair(w);
         }
+        uint64_t stale = 0;
+        if (!rc) rc = opw_fmap_state(w, &stale, apply);
+        if (!rc) rep->amap_issues += (int32_t)stale;
     }
 
     /* ---- R1 ---- */
@@ -591,13 +606,43 @@ int fix_run(ops *o, int apply, opst_fix_report *rep) {
             rep->rows_without_ids++;
             if (apply) {
                 uint8_t g[16];
-                rc = op_random(g, 16);
+                rc = fresh_id(im, g);
                 if (!rc) rc = tc_set_cell(&tc, r, c30, g, 16);
                 if (!rc && c33 >= 0) { uint8_t b8[8]; change += 4; wr64(b8, change); rc = tc_set_cell(&tc, r, c33, b8, 8); }
                 if (!rc && c34 >= 0) rc = tc_set_cell(&tc, r, c34, blob.p, blob.n);
                 if (!rc) rc = idmap_add(im, g, tc.rows[r].rowid);
                 changed = 1;
             }
+        }
+        if (!rc && changed) rc = ed_store_tc(w, tn, &tc);
+        tc_free(&tc);
+    }
+
+    /* ---- R14 ---- rows whose ID does not map back to them in the ID map (check: "ID ... maps to N"): when another object owns the ID
+       (duplicate IDs, e.g. from a file built by tools that reused IDs) the row gets a new ID like R1; when the ID has no record, the
+       record is added and the row keeps its ID */
+    for (size_t ti = 0; ti < tabs.n && !rc; ti++) {
+        uint32_t tn = tabs.v[ti];
+        tctx tc;
+        if (ed_load_tc(w, tn, &tc) != 0) continue;
+        int c30 = tc_col(&tc, 0x0E30), c33 = tc_col(&tc, 0x0E33), c34 = tc_col(&tc, 0x0E34);
+        if (c30 < 0 || !idmap_present(im) || !have_blob) { tc_free(&tc); continue; }
+        int changed = 0;
+        for (size_t r = 0; r < tc.nrows && !rc; r++) {
+            if (!tc.rows[r].present[c30] || tc.rows[r].cell[c30].n != 16) continue;
+            uint32_t got = 0;
+            int found = idmap_lookup(im, tc.rows[r].cell[c30].p, &got);
+            if (found && got == tc.rows[r].rowid) continue;
+            rep->id_conflicts++;
+            if (!apply) continue;
+            if (!found) { rc = idmap_add(im, tc.rows[r].cell[c30].p, tc.rows[r].rowid); continue; }
+            uint8_t g[16];
+            rc = fresh_id(im, g);
+            if (!rc) rc = tc_set_cell(&tc, r, c30, g, 16);
+            if (!rc && c33 >= 0) { uint8_t b8[8]; change += 4; wr64(b8, change); rc = tc_set_cell(&tc, r, c33, b8, 8); }
+            if (!rc && c34 >= 0) rc = tc_set_cell(&tc, r, c34, blob.p, blob.n);
+            if (!rc) rc = idmap_add(im, g, tc.rows[r].rowid);
+            changed = 1;
         }
         if (!rc && changed) rc = ed_store_tc(w, tn, &tc);
         tc_free(&tc);
@@ -802,7 +847,7 @@ int fix_run(ops *o, int apply, opst_fix_report *rep) {
         }
         refsfix_free(&rf);
     }
-    if (!rc && apply && (rep->rowsync_issues || rep->table_issues || rep->refs_issues || rep->amap_issues || rep->folder_issues || rep->rowcell_issues || rep->rows_without_ids || rep->dangling_idmap || rep->messages_not_indexed || rep->row_version_issues || rep->nid_mark_issues)) {
+    if (!rc && apply && (rep->rowsync_issues || rep->table_issues || rep->refs_issues || rep->amap_issues || rep->folder_issues || rep->rowcell_issues || rep->rows_without_ids || rep->dangling_idmap || rep->messages_not_indexed || rep->row_version_issues || rep->nid_mark_issues || rep->id_conflicts)) {
         rc = ops_note_max_message_nid(o, NULL, 0, NULL, 0, NULL, 0);
     }
     return rc;
@@ -835,7 +880,7 @@ int opst_fix(opst *p, int apply, opst_fix_report *rep) {
         ops_end_ro(&o2);
         if (rc) break;
         if (!(next.rows_without_ids || next.dangling_idmap || next.messages_not_indexed || next.row_version_issues || next.nid_mark_issues || next.rowcell_issues ||
-              next.amap_issues || next.folder_issues || next.refs_issues || next.rowsync_issues || next.table_issues)) break;
+              next.amap_issues || next.folder_issues || next.refs_issues || next.rowsync_issues || next.table_issues || next.id_conflicts)) break;
         rc = ops_begin(p, &o2);
         if (rc) break;
         rc = fix_run(&o2, 1, &next);

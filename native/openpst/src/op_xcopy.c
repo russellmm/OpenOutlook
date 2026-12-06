@@ -107,6 +107,71 @@ static int pc_remap(hblocks *h, const pidmap *tmap) {
     return 0;
 }
 
+/* named property ids among a table context's columns (ascending); empty for anything else */
+static int tc_named_pids(const hblocks *h, pidlist *out) {
+    memset(out, 0, sizeof *out);
+    if (!heap_is_heap(h) || heap_client(h) != 0x7C) return 0;
+    const uint8_t *ti; size_t tn;
+    int rc = heap_get(h, heap_root(h), &ti, &tn);
+    if (rc) return rc;
+    size_t n = tn > 1 ? ti[1] : 0;
+    if (tn < 22 + 8 * n) return op_err(OPST_E_FORMAT, "bad TCINFO");
+    for (size_t i = 0; i < n; i++) {
+        uint8_t k[2];
+        memcpy(k, ti + 22 + 8 * i + 2, 2);
+        rc = named_cb(out, k, NULL);
+        if (rc) { free(out->p); memset(out, 0, sizeof *out); return rc; }
+    }
+    op_qsort(out->p, out->n, sizeof *out->p, cmp_uns);
+    return 0;
+}
+
+typedef struct { uint8_t c[8]; size_t seq; } xc_tcdesc;
+static int cmp_tcdesc(const void *a, const void *b) {
+    const xc_tcdesc *x = (const xc_tcdesc *)a, *y = (const xc_tcdesc *)b;
+    uint32_t tx = op_u32(x->c), ty = op_u32(y->c);
+    if (tx != ty) return tx < ty ? -1 : 1;
+    return x->seq < y->seq ? -1 : x->seq > y->seq;       /* stable */
+}
+
+/* re-key the named-property columns of a table context (a message's attachment or recipient table) like pc_remap re-keys the objects,
+   so that the cells keep matching them (SCANPST: "Attachment table ..., row doesn't match sub-object"). The column descriptors are
+   re-sorted by tag; the rows are unchanged. A column whose name is unknown in the source keeps its id. */
+static int tc_remap(hblocks *h, const pidmap *tmap) {
+    if (!heap_is_heap(h) || heap_client(h) != 0x7C) return 0;
+    uint32_t root = heap_root(h);
+    const uint8_t *d; size_t dn;
+    int rc = heap_get(h, root, &d, &dn);
+    if (rc) return rc;
+    size_t n = dn > 1 ? d[1] : 0;
+    if (dn < 22 + 8 * n) return op_err(OPST_E_FORMAT, "bad TCINFO");
+    uint8_t *old = (uint8_t *)malloc(dn), *nw = (uint8_t *)malloc(dn);
+    xc_tcdesc *cols = (xc_tcdesc *)malloc((n ? n : 1) * sizeof *cols);
+    if (!old || !nw || !cols) { free(old); free(nw); free(cols); return NOMEM; }
+    memcpy(old, d, dn);
+    for (size_t i = 0; i < n; i++) {
+        memcpy(cols[i].c, old + 22 + 8 * i, 8);
+        cols[i].seq = i;
+        unsigned pid = op_u16(cols[i].c + 2), to;
+        if (pid >= 0x8000 && pidmap_find(tmap, pid, &to) && to != 0) wr16(cols[i].c + 2, to);
+    }
+    op_qsort(cols, n, sizeof *cols, cmp_tcdesc);
+    memcpy(nw, old, dn);
+    for (size_t i = 0; i < n; i++) memcpy(nw + 22 + 8 * i, cols[i].c, 8);
+    free(cols);
+    int same = memcmp(nw, old, dn) == 0;
+    free(old);
+    if (!same) {
+        int g = heap_grow_item(h, root, nw, dn);
+        free(nw);
+        if (g < 0) return g;
+        if (g == 0) return op_err(OPST_E_UNSUPPORTED, "no room to re-key a table");
+        return 0;
+    }
+    free(nw);
+    return 0;
+}
+
 /* ---- cloning from the source file --------------------------------------------------------------------------------------------------- */
 typedef struct {
     ops    *dst;
@@ -114,6 +179,7 @@ typedef struct {
     namemap *snpm, *dnpm;
     pidmap  tmap;
     uint32_t *hw; size_t nhw, caphw;
+    uint64_t (*sh)[2]; size_t nsh, capsh;   /* this message's data blocks copied so far: source bid -> destination bid */
 } xctx;
 
 static int hw_add(xctx *x, uint32_t nid) {
@@ -147,11 +213,40 @@ static int translate(xctx *x, const pidlist *pids) {
 }
 
 /* a sub-node that is not a property context (recipient / attachment tables, ...) is copied as it is */
-static int clone_plain(xctx *x, uint64_t bd, uint64_t bs, uint64_t *nbd, uint64_t *nbs) {
+static int translate(xctx *x, const pidlist *pids);
+
+/* a sub-node that is not a property context is copied as it is, except that a message's own tables (`tables`: recipient / attachment
+   table) get their named-property columns re-keyed */
+static int clone_plain(xctx *x, uint64_t bd, uint64_t bs, int tables, uint64_t *nbd, uint64_t *nbs) {
     hblocks blocks;
     int rc = opw_leaf_blocks(x->src, bd, &blocks);
     if (rc) return rc;
-    rc = opw_put_blocks(x->dst->w, &blocks, nbd);
+    if (tables) {
+        pidlist pids;
+        rc = tc_named_pids(&blocks, &pids);
+        if (!rc) rc = translate(x, &pids);
+        free(pids.p);
+        if (!rc) rc = tc_remap(&blocks, &x->tmap);
+        if (rc) { hb_free(&blocks); return rc; }
+    }
+    /* a data block the source shares between sub-nodes of one message (Outlook stores a large attachment-table cell and the
+       attachment's own value in the same block) stays shared: SCANPST reports the row as not matching the attachment otherwise */
+    size_t si = 0;
+    if (!tables && bd) for (; si < x->nsh && x->sh[si][0] != bd; si++) {}
+    if (!tables && bd && si < x->nsh) {
+        *nbd = x->sh[si][1];
+        rc = opw_add_ref(x->dst->w, *nbd);
+    } else {
+        rc = opw_put_blocks(x->dst->w, &blocks, nbd);
+        if (!rc && !tables && bd) {
+            if (x->nsh == x->capsh) {
+                size_t nc = x->capsh ? x->capsh * 2 : 16;
+                void *t = realloc(x->sh, nc * sizeof *x->sh);
+                if (!t) rc = NOMEM; else { x->sh = (uint64_t (*)[2])t; x->capsh = nc; }
+            }
+            if (!rc) { x->sh[x->nsh][0] = bd; x->sh[x->nsh][1] = *nbd; x->nsh++; }
+        }
+    }
     hb_free(&blocks);
     if (rc) return rc;
     *nbs = 0;
@@ -163,7 +258,7 @@ static int clone_plain(xctx *x, uint64_t bd, uint64_t bs, uint64_t *nbd, uint64_
         if (!ns) { wsubs_free(&subs); return NOMEM; }
         for (size_t i = 0; i < subs.n && !rc; i++) {
             ns[i].nid = subs.e[i].nid;
-            rc = clone_plain(x, subs.e[i].bd, subs.e[i].bs, &ns[i].bd, &ns[i].bs);
+            rc = clone_plain(x, subs.e[i].bd, subs.e[i].bs, 0, &ns[i].bd, &ns[i].bs);
         }
         for (size_t i = 0; i < subs.n && !rc; i++) rc = hw_add(x, ns[i].nid);
         if (!rc) rc = opw_put_subnodes(x->dst->w, ns, subs.n, nbs);
@@ -196,7 +291,8 @@ static int clone_pc(xctx *x, uint64_t bd, uint64_t bs, uint64_t *nbd, uint64_t *
         for (size_t i = 0; i < subs.n && !rc; i++) {
             ns[i].nid = subs.e[i].nid;
             if ((subs.e[i].nid & 0x1F) == 5) rc = clone_pc(x, subs.e[i].bd, subs.e[i].bs, &ns[i].bd, &ns[i].bs);       /* attachment */
-            else rc = clone_plain(x, subs.e[i].bd, subs.e[i].bs, &ns[i].bd, &ns[i].bs);
+            else rc = clone_plain(x, subs.e[i].bd, subs.e[i].bs,       /* the recipient (0x692) and attachment (0x671) tables */
+                                  subs.e[i].nid == 0x692 || subs.e[i].nid == 0x671, &ns[i].bd, &ns[i].bs);
         }
         for (size_t i = 0; i < subs.n && !rc; i++) rc = hw_add(x, ns[i].nid);
         if (!rc) rc = opw_put_subnodes(x->dst->w, ns, subs.n, nbs);
@@ -268,6 +364,7 @@ int xc_copy(ops *dst, opst *srcp, const uint32_t *nids, size_t n, uint32_t dest,
         wr32(w->hdr + 44 + 4 * 4, idx);
         uint32_t nn = (idx << 5) | 4;
         uint64_t nbd = 0, nbs = 0;
+        x.nsh = 0;
         rc = clone_pc(&x, e.bd, e.bs, &nbd, &nbs);
         if (!rc) rc = opw_node_put(w, nn, nbd, nbs, dest);
         for (size_t i = 0; i < named.n && !rc; i++) {      /* SCANPST compares these cells with the message: keep them under the destination's ids */
@@ -322,7 +419,7 @@ int xc_copy(ops *dst, opst *srcp, const uint32_t *nids, size_t n, uint32_t dest,
     if (!rc) rc = ops_bump_hwm(dst, x.hw, x.nhw);
     if (!rc) rc = ops_note_max_message_nid(dst, NULL, 0, NULL, 0, kn, nkn);
     free(kn);
-    free(x.hw); free(x.tmap.e);
+    free(x.hw); free(x.tmap.e); free(x.sh);
     nm_free(x.snpm); nm_free(x.dnpm);
     op_ro_end(x.src);
     return rc;

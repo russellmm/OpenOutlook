@@ -166,6 +166,16 @@ int opst_folder_find(opst *p, uint32_t start, const char *path, uint32_t *nid_ou
 }
 
 /* ---- message lists ----------------------------------------------------------------------------------------------------- */
+/* PidTagFlagStatus from the message itself: for contents tables without that column (tables built from the PST template, as in
+   files this engine creates), where a flag set on the message would otherwise not show in the list */
+static int32_t msg_flag_status(opst *p, uint32_t nid) {
+    opnode n; oppc pc; int64_t v = 0;
+    if (op_node_get(p, nid, &n) != 0 || op_pc_open(p, &n, &pc) != 0) return 0;
+    pc_i32(&pc, 0x1090, 0, &v);
+    op_pc_close(&pc);
+    return (int32_t)v;
+}
+
 /* rows of a folder's contents table (type 0x0E) or associated contents table (type 0x0F, hidden FAI messages) */
 static int table_messages(opst *p, uint32_t table_nid, opst_msg_row **out, size_t *count) {
     if (!p || !out || !count) return op_err(OPST_E_ARG, "null argument");
@@ -193,7 +203,7 @@ static int table_messages(opst *p, uint32_t table_nid, opst_msg_row **out, size_
             r.size = cell_i64(&tc, row, c_size, 0);
             r.importance = (int32_t)cell_i64(&tc, row, c_imp, 1);
             r.has_attachments = (r.flags & OPST_MSGFLAG_HASATTACH) != 0 || cell_i64(&tc, row, c_att, 0) != 0;
-            r.flag_status = (int32_t)cell_i64(&tc, row, c_flag, 0);
+            r.flag_status = c_flag >= 0 ? (int32_t)cell_i64(&tc, row, c_flag, 0) : msg_flag_status(p, r.nid);
             size_t o_subj = cell_str(&tc, row, c_subj, &l, 0, 1);
             size_t o_from = cell_str(&tc, row, c_from, &l, 0, 0);
             if (!o_from) o_from = cell_str(&tc, row, c_from2, &l, 0, 0);

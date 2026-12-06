@@ -280,7 +280,7 @@ static int build(opst *p, const char *name, const char *top_name) {
     if (!rc) rc = put_template(w, 0x6F8, TMPL_6F8_COLS, sizeof TMPL_6F8_COLS / sizeof *TMPL_6F8_COLS, TMPL_6F8_RGIB);
     if (!rc) rc = put_template(w, 0x64C, TMPL_64C_COLS, sizeof TMPL_64C_COLS / sizeof *TMPL_64C_COLS, TMPL_64C_RGIB);      /* the outgoing queue */
     if (!rc) rc = put_receive_table(&o);
-    static const uint32_t empty_nodes[] = {0x1E1, 0x201, 0x261, 0xE41, 0xEC1, 0xF21};          /* search queues, activity list, outgoing queue: present but empty */
+    static const uint32_t empty_nodes[] = {0x1E1, 0x201, 0xE41, 0xEC1, 0xF21};   /* search queues, activity list, outgoing queue: present but empty (no search domain object 0x261: SCANPST deletes an empty one) */
     for (size_t i = 0; i < sizeof empty_nodes / sizeof *empty_nodes && !rc; i++) rc = opw_node_put(w, empty_nodes[i], 0, 0, 0);
     if (!rc) rc = put_empty_idmap(w);
     if (!rc) rc = put_empty_msgindex(w);

@@ -592,6 +592,13 @@ int opw_leaf_blocks(opw *w, uint64_t bid, hblocks *out) {
 int opw_put_blocks(opw *w, const hblocks *blocks, uint64_t *top) {
     if (blocks->n == 0) return op_err(OPST_E_ARG, "no blocks to store");
     if (blocks->n == 1) return opw_add_block(w, blocks->b[0].p, blocks->b[0].n, 0, 2, top);
+    /* A data tree records its total size in 32 bits and has at most two levels of 1021 entries: refuse a value it
+       cannot describe before writing anything (no message gets near 4 GiB; this keeps a bad size out of the file). */
+    uint64_t want = 0;
+    for (size_t i = 0; i < blocks->n; i++) want += blocks->b[i].n;
+    if (want > UINT32_MAX || blocks->n > (size_t)1021 * 1021)
+        return op_err(OPST_E_ARG, "value of %llu bytes is too large for a PST (the limit is 4 GiB per value)",
+                      (unsigned long long)want);
     uint64_t *ids = (uint64_t *)malloc(blocks->n * sizeof *ids);
     if (!ids) return NOMEM;
     uint64_t total = 0;

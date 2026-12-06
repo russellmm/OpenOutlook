@@ -583,6 +583,10 @@ static int check_amap(chk *c, opw *w) {
     int probs = 0;
     if (un) note(c, &probs, "  %llu blocks / tree pages are referenced by the B-trees but not marked allocated in the AMaps   <-- SCANPST: Block is not allocated in AMAP", (unsigned long long)un);
     if (comp != hdr) note(c, &probs, "  Computed cbAMapFree of %llu, but header has %llu", (unsigned long long)comp, (unsigned long long)hdr);
+    uint64_t stale = 0;
+    rc = opw_fmap_state(w, &stale, 0);
+    if (rc) return rc;
+    if (stale) { note(c, &probs, "  %llu FMap bytes disagree with their AMap's longest free run   <-- SCANPST: AMap page has csFree of X, but should have Y", (unsigned long long)stale); probs += (int)stale - 1; }
     c->rep->amap_problems += probs;
     info(c, "amap: free %llu (header %llu), %llu blocks not allocated, %d problems", (unsigned long long)comp, (unsigned long long)hdr, (unsigned long long)un, probs);
     return 0;

@@ -950,6 +950,37 @@ static int fmap_update(opw *w) {
     return rc;
 }
 
+/* FMap bytes (the header's rgbFM for the first 128 sections, FMap pages after that) hold each section's longest run of free slots, 255 meaning
+   255 or more. SCANPST: "AMap page <@ib> has csFree of X, but should have Y". 0xFF is left alone (op_create writes it, SCANPST accepts it).
+   Counts the stale bytes; with `mark` the sections are made dirty so the commit's fmap_update rewrites them. */
+int opw_fmap_state(opw *w, uint64_t *stale, int mark) {
+    uint64_t n = 0, cached_ib = 0;
+    uint8_t pg[512];
+    int have = 0, rc = 0;
+    for (uint32_t sec = 0; sec < w->nsec; sec++) {
+        int err;
+        uint8_t *a = amap(w, sec, &err);
+        if (!a) return err;
+        unsigned cur;
+        if (sec < 128) cur = w->hdr[256 + sec];
+        else {
+            uint64_t ib = OPW_AMAP0 + (uint64_t)(128 + 496 * ((sec - 128) / 496)) * OPW_SECT + 1024;
+            if (!have || ib != cached_ib) {
+                rc = opw_read(w, ib, 512, pg);
+                if (rc) return rc;
+                cached_ib = ib; have = 1;
+            }
+            if (pg[496] != 0x82) continue;
+            cur = pg[(sec - 128) % 496];
+        }
+        if (cur == 0xFF || cur == maxrun(a)) continue;
+        n++;
+        if (mark) w->dirty[sec] = 1;
+    }
+    *stale = n;
+    return 0;
+}
+
 static int dlist_update(opw *w) {
     uint8_t d[512];
     int rc = opw_read(w, OPW_DLIST_IB, 512, d);

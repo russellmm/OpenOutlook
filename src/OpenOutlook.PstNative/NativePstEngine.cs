@@ -369,7 +369,7 @@ namespace OpenOutlook.PstNative
         }
 
         static int Total(PstFixReport f) =>
-            f.RowsWithoutIds + f.DanglingIdMapRecords + f.MessagesNotIndexed + f.RowVersionIssues + f.NidMarkIssues + f.RowCellIssues + f.AmapIssues + f.FolderIssues + f.RefsIssues + f.RowSyncIssues + f.TableIssues;
+            f.RowsWithoutIds + f.DanglingIdMapRecords + f.MessagesNotIndexed + f.RowVersionIssues + f.NidMarkIssues + f.RowCellIssues + f.AmapIssues + f.FolderIssues + f.RefsIssues + f.RowSyncIssues + f.TableIssues + f.IdConflicts;
 
         /// <summary>One line per repair rule that found something (the fixer's counts; SCANPST reports these as "minor inconsistencies").</summary>
         public static IReadOnlyList<string> FixLines(PstFixReport f)
@@ -387,6 +387,7 @@ namespace OpenOutlook.PstNative
             Add(f.RefsIssues, "block reference problems");
             Add(f.RowSyncIssues, "message rows that differ from their message");
             Add(f.TableIssues, "table problems");
+            Add(f.IdConflicts, "table rows whose ID belongs to another item or has no ID-map record");
             return lines;
         }
 

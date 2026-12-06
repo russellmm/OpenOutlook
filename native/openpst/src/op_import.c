@@ -11,7 +11,11 @@
 static int test_hook(const char *name) { const char *e = getenv(name); return e && *e; }       /* defect-reproduction hooks for the tests */
 
 /* ---- small helpers ------------------------------------------------------------------------------------------------------------- */
-static int64_t now_filetime(void) { return (int64_t)time(NULL) * 10000000LL + 116444736000000000LL; }
+static int64_t now_filetime(void) {
+    const char *t = getenv("OPST_TEST_NOW");                /* tests: a fixed clock (Unix seconds), so files written by two engines can be compared */
+    int64_t secs = t && *t ? (int64_t)strtoll(t, NULL, 10) : (int64_t)time(NULL);
+    return secs * 10000000LL + 116444736000000000LL;
+}
 
 /* UTF-8 -> UTF-16LE; invalid sequences become U+FFFD instead of failing (imported mail is often sloppy) */
 int u8_to_u16(const char *s, bbuf *out) {

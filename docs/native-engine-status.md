@@ -32,10 +32,11 @@ refs, nids, tables, idmap, xblocks, rowvers, subnodes, rowcells (incl. row compl
 | R4 | duplicate / too-high row versions |
 | R5 | header NID counters too low (every node type) |
 | R6 | rows without the row-only cells 0x0E17 / 0x3013 |
-| R7 | blocks not marked allocated in the AMaps; cbAMapFree recomputed |
+| R7 | blocks not marked allocated in the AMaps; cbAMapFree recomputed; stale FMap bytes rewritten (since 2026-12) |
 | R8 | incomplete folders (tables, parent row); hierarchy rows that do not mirror their folder |
 | R9 | orphan blocks; wrong BBT reference counts |
 | R10 | contents rows vs message: size, flags, delivery time, missing cells, conversation id (C library only) |
+| R14 | table rows whose ID (0x0E30) does not map back to them: if another object owns the ID the row gets a new one (+ change number and replica blob, as in R1); if the ID has no record, the record is added (C library only, since 2026-12) |
 
 Results on the owner's original files: `rmarrash_2.pst` 15 SCANPST-flagged items -> NO_ERRORS in one fixer pass; `rmarrash_1.pst` 215 flagged -> 0 (minor only before R10 was complete).
 
@@ -101,3 +102,16 @@ Both hotmail mirror PSTs (Windows and Linux) scanned MINOR with one invisible fi
 - A truncation of display-to is NOT a fix: SCANPST regenerates it from the recipient table ("row doesn't match sub-object").
 - Separate real bug (documented, to be worked later): messages with Bcc recipients give a real SCANPST ERRORS result. Reproduce: `MailSmoke mkbigrecips <dir> 1:bccL` then `run_scanpst2.ps1`; see `docs/handoff-linux-bare-metal-2026-10-06.md` section 6 for the suspects.
 - Tools: `MailSmoke mkmulti|mkbigrecips|touchall|openpath|openeditable`.
+
+## Engine fixes from the OpenOutlookRust port (2026-12-05)
+The C engine was ported to Rust (`openpst-rs` in `github.com/russellmm/OpenOutlookRust`). During the port both engines were run side by side on copies of real mailboxes, compared byte for byte, and checked with SCANPST, including files over 8 GB. The bugs found were fixed in both engines; these are the C changes, carried over here unchanged (OpenOutlookRust commits `9c1b459`, `f843a97`, `383714e`, `ba27420`, `703c6f0`, `37108d9`). OpenOutlookRust no longer keeps a copy of the C engine; this repo is its home.
+
+- **R7, stale FMap (`op_wr.c opw_fmap_state`, `op_check.c`, `op_fix.c`):** the free-map bytes of each AMap page are compared with the AMap's real largest free run; stale bytes are reported by the checker and rewritten by the fixer. Outlook-edited files had them (55 in one test mailbox).
+- **R14, duplicate IDs (`op_fix.c`, `openpst.h`):** new rule (table above). New IDs come from `fresh_id`, which retries until the ID map does not have the ID (used by R1 and R14). **ABI change:** `opst_fix_report` has a new last field `id_conflicts` (48 bytes now); `OpenPst.cs FixReport` / `PstFixReport.IdConflicts` and `NativePstEngine.FixLines` were updated with it.
+- **Flags in lists (`op_msg.c msg_flag_status`):** PSTs created by the engine use the standard contents-table template, which has no PidTagFlagStatus (0x1090) column, so a flag set on a message showed as unflagged in the message list. When the table lacks the column, the flag is read from the message itself. Tables with the column are unchanged.
+- **Cross-PST copy (`op_xcopy.c`):** named properties (0x8000+) in the attachment and recipient tables are remapped to the destination file's IDs (`tc_named_pids` / `tc_remap`, `xc_tcdesc`); they kept the source file's IDs before. Data blocks shared inside one source message (for example a large attachment-table cell and the attachment value, one block with reference count 2) stay shared in the copy (`clone_plain` keeps a source-to-destination block map and calls `add_ref`); writing them twice made SCANPST report the attachment.
+- **New files (`op_create.c`):** no empty SDO node `0x261` is written any more (Outlook does not write it, and SCANPST flagged it).
+- **4 GiB guard (`op_edit.c opw_put_blocks`):** a single value over 4 GiB (the data tree's 32-bit size) or over 1021 x 1021 blocks is refused with `OPST_E_ARG` before anything is written; before, the size was silently wrong.
+- **Imports (`op_import.c`):** honour `OPST_TEST_NOW=<unix seconds>` for a fixed "now", like `OPST_TEST_RANDOM=1` for IDs, so test runs are repeatable.
+- Not carried over on purpose: OpenOutlookRust replaced the generated tables `op_foldtab.inc` / `op_htmlent.inc` with a Rust crate; OpenOutlook keeps the tables and `tools/gen_*.py`.
+- Verified here: `scripts/build-native.ps1` (MSVC) `ctest` 3/3 including the clean-file guard; in OpenOutlookRust the C engine passed `pstdiff` 14/14 byte-identical, the GUI tests and `ctest` with `OPST_SANITIZE=ON`, and >8 GB files built and edited by it scanned "No errors were found" in SCANPST.

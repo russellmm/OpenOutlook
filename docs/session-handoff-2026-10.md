@@ -163,3 +163,11 @@ Owner: the Inbox spam rules had their own window off the Junk menu while the Jun
 ## Windows 0.1.92, docs, commit and push (2026-11-02, bare-metal Linux)
 Owner: catch Windows up with Linux, update README / specs / handoff, push. Unit 759/759, headless 83/83 (Linux). Docs: `README.md` (0.1.92, 19 rules, Inbox Cleaner), `BUILD_STATUS.md`, `DESIGN_SPEC.md` (section 15, 18, new section 21 for 0.1.89-0.1.92), `docs/FEATURES.md`, this file. The work since `911c9cb` is committed as `1f1e0e9` (this docs update follows it), and Windows **0.1.92** is cross-published from Linux, stamped with that commit, into `F:\Claude\OpenOutlook_win` (exe + pdbs, stamped `1f1e0e9`; the 0.1.88 exe kept as `.5935a8a.bak`; `openpst.dll`, `chromium\`, `openoutlook-oauth.json` unchanged). Pushed to `native-engine-phase0` and `main`.
 - **Next on Windows (owner):** start 0.1.92 (first Windows build since 0.1.88: faster reader snapshot fallback and message window, Random mailer name rule, Inbox Cleaner tab, Junk Settings...). Run the Windows suites there.
+
+## PST engine fixes from OpenOutlookRust; 0.1.97 (2026-12-05, Windows)
+Owner: the C engine lives here, not in OpenOutlookRust; the engine fixes made during the Rust port must be carried over.
+- OpenOutlookRust's copy of `native/openpst` started from this repo's engine (its first commit `17e4721`); this repo's engine had not changed since. The six fix commits there were applied here unchanged (`9c1b459`, `f843a97`, `383714e`, `ba27420`, `703c6f0`, `37108d9`); the commit that replaced `op_foldtab.inc` / `op_htmlent.inc` with a Rust crate (`1594dbe`) was left out on purpose. What each fix does: `docs/native-engine-status.md`, last section.
+- ABI: `opst_fix_report` gained `id_conflicts` (R14); `OpenPst.cs` `FixReport` / `PstFixReport.IdConflicts` and `NativePstEngine.FixLines` updated, otherwise the native fix call would write past the C# struct.
+- Tests: `scripts/build-native.ps1` ctest 3/3 (clean-file guard included), PST unit tests 110/110 (`dotnet test --filter Pst|Native|Fix|Repair`). Full unit and headless suites not run.
+- Builds 0.1.97 (`1fdfb8a`): Windows `F:\Claude\OpenOutlook_win` + `C:\StandAlone\OpenOutlook`; Linux `publish/openoutlook_0.1.97_amd64.deb` + tar.gz (WSL).
+- **Next (owner):** start 0.1.97 and run Check / Repair on a copy of a PST; nothing else changed in the app.
